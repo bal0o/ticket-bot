@@ -26,7 +26,7 @@ const perms = require('../utils/permissions');
 const bots = require('../utils/clients');
 const linking = require('../utils/linking');
 const feedback = require('../utils/feedback');
-const { readStaffAppsEnabled, isStaffApplication, blockPanelDelete } = require('../utils/publicPanel');
+const { readStaffAppsEnabled, isStaffAppOption, blockPanelDelete } = require('../utils/publicPanel');
 
 // Initialize commands collection if it doesn't exist
 if (!Collection.prototype.commands) {
@@ -1278,7 +1278,7 @@ module.exports = async function (client, interaction) {
             const questionFilesystem = require(`../content/questions/${validOption.question_file}`);
             if (!questionFilesystem) return func.handle_errors(null, client, `interactionCreate.js`, `Missing question file for ${ticketType}. Have you changed the name or directory recently?`)
 
-            if (isStaffApplication(questionFilesystem)) {
+            if (isStaffAppOption(ticketType, validOption, questionFilesystem)) {
                 const staffAppsEnabled = await readStaffAppsEnabled(db);
                 if (!staffAppsEnabled) {
                     const content = 'Staff applications are closed.';
