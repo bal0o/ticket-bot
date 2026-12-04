@@ -41,9 +41,11 @@ module.exports = async function (client, interaction) {
     } catch (_) {}
 
     const publicGuildId = client.config.channel_ids.public_guild_id;
+    const staffGuildId = client.config.channel_ids.staff_guild_id;
     if (client.botRole === 'staff') {
         if (!interaction.guildId) return;
-        if (publicGuildId && interaction.guildId === publicGuildId) return;
+        const sameServer = publicGuildId && staffGuildId && String(publicGuildId) === String(staffGuildId);
+        if (!sameServer && publicGuildId && interaction.guildId === publicGuildId) return;
     }
 
     if (interaction.isButton() && ['prev_page', 'next_page'].includes(interaction.customId)) {
