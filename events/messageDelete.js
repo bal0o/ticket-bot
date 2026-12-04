@@ -2,10 +2,12 @@ const { createDB } = require('../utils/mysql');
 const db = createDB();
 const func = require("../utils/functions.js");
 const bots = require("../utils/clients");
+const { notePanelDeleted } = require('../utils/publicPanel');
 
 module.exports = async function (client, message) {
     try {
         if (!message || !message.id) return;
+        notePanelDeleted(client, message);
 
         const isDM = message.channel && message.channel.type === require('discord.js').ChannelType.DM;
         if (isDM && message.client.botRole === 'staff') return;

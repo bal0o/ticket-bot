@@ -26,7 +26,7 @@ const perms = require('../utils/permissions');
 const bots = require('../utils/clients');
 const linking = require('../utils/linking');
 const feedback = require('../utils/feedback');
-const { readStaffAppsEnabled } = require('../utils/publicPanel');
+const { readStaffAppsEnabled, isStaffApplication, blockPanelDelete } = require('../utils/publicPanel');
 
 // Initialize commands collection if it doesn't exist
 if (!Collection.prototype.commands) {
@@ -435,7 +435,9 @@ module.exports = async function (client, interaction) {
                 // firstActionTime metadata removed - not critical, not stored in tickets table schema
                 await func.closeDataAddDB(recepient.id, uniqueTicketID, `Custom Close Message`, interaction.user.username, interaction.user.id, Date.now() / 1000, reason);
 
-                await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)})
+                if (!blockPanelDelete(client, interaction.message, 'interactionCreate.customClose')) {
+                    await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)})
+                }
 
                 // Update ticket count after custom close
                 await func.updateTicketStatus(client);
@@ -471,7 +473,9 @@ module.exports = async function (client, interaction) {
                     }
                 }
             } else {
-                await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)})
+                if (!blockPanelDelete(client, interaction.message, 'interactionCreate.missingUser')) {
+                    await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)})
+                }
                 let errormsg = await interaction.channel.send({content: lang.misc["no-user-found"] != "" ? lang.misc["no-user-found"] : "Could not find that user to send them a message. Have they left the discord?"}).catch(e => { func.handle_errors(e, client, `interactionCreate.js`, null) });
                 setTimeout(async () => {
                     return await errormsg.delete().catch(e => func.handle_errors(e, client, `interactionCreate.js`, null))
@@ -1056,7 +1060,9 @@ module.exports = async function (client, interaction) {
                         func.handle_errors(notifyError, client, 'interactionCreate.js', 'Error preparing move notification');
                     }
 
-                    await interaction.message.delete().catch(() => {});
+                    if (!blockPanelDelete(client, interaction.message, 'interactionCreate.moveTicket')) {
+                        await interaction.message.delete().catch(() => {});
+                    }
                     const topicUser = interaction.channel.topic;
                     if (topicUser) {
                         const user = await bots.fetchDmUser(client, topicUser);
@@ -1272,7 +1278,7 @@ module.exports = async function (client, interaction) {
             const questionFilesystem = require(`../content/questions/${validOption.question_file}`);
             if (!questionFilesystem) return func.handle_errors(null, client, `interactionCreate.js`, `Missing question file for ${ticketType}. Have you changed the name or directory recently?`)
 
-            if (questionFilesystem.staff_application === true) {
+            if (isStaffApplication(questionFilesystem)) {
                 const staffAppsEnabled = await readStaffAppsEnabled(db);
                 if (!staffAppsEnabled) {
                     const content = 'Staff applications are closed.';
@@ -1529,7 +1535,9 @@ module.exports = async function (client, interaction) {
 							const scopeAccept = (function(){ try { const handlerRaw = require("../content/handler/options.json"); const tf = require(`../content/questions/${handlerRaw.options[found].question_file}`); return tf && tf.internal ? 'internal' : 'public'; } catch(_) { return 'public'; } })();
 							// Accept/deny metrics are now derived from the tickets table; Prometheus metrics removed.
 						} catch (_) {}
-                        await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)});
+                        if (!blockPanelDelete(client, interaction.message, 'interactionCreate.accept')) {
+                            await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)});
+                        }
 					
 						let reply = `Your active ${ticketType} ticket was read and accepted. Thank you.`;
 						if (found) {
@@ -1581,7 +1589,9 @@ module.exports = async function (client, interaction) {
 							const scopeDeny = (function(){ try { const handlerRaw = require("../content/handler/options.json"); const tf = require(`../content/questions/${handlerRaw.options[found].question_file}`); return tf && tf.internal ? 'internal' : 'public'; } catch(_) { return 'public'; } })();
 							// Accept/deny metrics are now derived from the tickets table; Prometheus metrics removed.
 						} catch (_) {}
-                        await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)});
+                        if (!blockPanelDelete(client, interaction.message, 'interactionCreate.deny')) {
+                            await interaction.message.delete().catch(e => {func.handle_errors(e, client, `interactionCreate.js`, null)});
+                        }
 					
 						let reply = `Your active ${ticketType} ticket was denied.`;
 						if (found) {
