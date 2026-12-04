@@ -279,7 +279,8 @@ module.exports = async function (client, interaction) {
                     webhook = webhooks.find(wh => wh.name === "Ticket Webhook");
                     
                     if (!webhook) {
-                        webhook = await webhookChannel.createWebhook("Ticket Webhook", {
+                        webhook = await webhookChannel.createWebhook({
+                            name: "Ticket Webhook",
                             avatar: interaction.user.displayAvatarURL()
                         });
                     }
