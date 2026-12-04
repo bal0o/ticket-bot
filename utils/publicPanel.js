@@ -82,6 +82,22 @@ function isStaffApplication(questionFile) {
 	return normalizeStaffAppsFlag(questionFile.staff_application, false);
 }
 
+function isStaffAppOption(key, opt, questionFile) {
+	if (isStaffApplication(questionFile)) return true;
+	if (String(key || '').trim().toLowerCase() === 'staff application') return true;
+	if (opt && String(opt.question_file || '').toLowerCase() === 'application.json') return true;
+	return false;
+}
+
+function staffAppButtonIds() {
+	const ids = new Set();
+	for (const { key, opt, questionFile } of publicPanelOptions()) {
+		if (!isStaffAppOption(key, opt, questionFile)) continue;
+		if (opt.unique_button_identifier) ids.add(customIdOf(opt));
+	}
+	return ids;
+}
+
 function customIdOf(opt) {
 	return String(opt.unique_button_identifier).toLowerCase().replace(/ /g, '');
 }
@@ -124,7 +140,7 @@ function buildPublicPanel(client, staffAppsEnabled) {
 	let usedCustoms = '';
 
 	for (const { key, opt, questionFile } of publicPanelOptions()) {
-		if (isStaffApplication(questionFile) && staffAppsEnabled === false) continue;
+		if (isStaffAppOption(key, opt, questionFile) && staffAppsEnabled === false) continue;
 
 		const buttons = questionFile.active_ticket_button_content;
 		if (buttons &&
@@ -264,16 +280,26 @@ function rememberPanelMessage(found, message, bot) {
 	found.set(message.id, message);
 }
 
-async function collectPanelMessages(bot, channel, found, buttonIds, storedId) {
+async function collectPanelMessages(bot, channel, found, buttonIds, storedId, pages) {
 	if (!bot || !channel || !channel.messages) return null;
 	try {
 		if (storedId) {
 			const storedMessage = await channel.messages.fetch(storedId).catch(() => null);
 			rememberPanelMessage(found, storedMessage, bot);
 		}
-		const recent = await channel.messages.fetch({ limit: 100 });
-		for (const message of recent.values()) {
-			if (messageHasPanelButton(message, buttonIds)) rememberPanelMessage(found, message, bot);
+		let before = null;
+		const pageCount = pages || 1;
+		for (let page = 0; page < pageCount; page++) {
+			const query = { limit: 100 };
+			if (before) query.before = before;
+			const recent = await channel.messages.fetch(query);
+			if (!recent || recent.size === 0) break;
+			for (const message of recent.values()) {
+				if (messageHasPanelButton(message, buttonIds)) rememberPanelMessage(found, message, bot);
+			}
+			const oldest = recent.last();
+			if (!oldest || recent.size < 100) break;
+			before = oldest.id;
 		}
 		return null;
 	} catch (err) {
@@ -290,38 +316,72 @@ function panelBots(client) {
 	return list;
 }
 
-async function findPanelMessages(client, guildId, channelId, buttonIds, storedId) {
+async function findPanelMessages(client, guildId, channelId, buttonIds, storedId, searchAll) {
 	const found = new Map();
 	let channel = null;
 	let readError = null;
 	for (const bot of panelBots(client)) {
 		const candidate = await bots.fetchGuildChannel(bot, guildId, channelId);
 		if (candidate && !channel) channel = candidate;
-		const err = await collectPanelMessages(bot, candidate, found, buttonIds, storedId);
+		const err = await collectPanelMessages(bot, candidate, found, buttonIds, storedId, 5);
 		if (err) readError = err;
 	}
-	if (found.size > 0) return { found, channel, readError };
+	if (found.size > 0 && !searchAll) return { found, channel, readError };
 
 	for (const bot of panelBots(client)) {
 		let guild = bot.guilds && bot.guilds.cache.get(String(guildId));
 		if (!guild && bot.guilds) guild = await bot.guilds.fetch(String(guildId)).catch(() => null);
 		if (!guild) continue;
+		if (guild.channels && guild.channels.fetch) await guild.channels.fetch().catch(() => null);
 		const channels = guild.channels.cache;
 		for (const candidate of channels.values()) {
 			if (!candidate || candidate.isThread?.() || !candidate.isTextBased?.() || !candidate.messages) continue;
 			if (channel && candidate.id === channel.id) continue;
-			await collectPanelMessages(bot, candidate, found, buttonIds, storedId);
+			await collectPanelMessages(bot, candidate, found, buttonIds, storedId, 1);
 		}
 	}
 	return { found, channel, readError };
 }
 
-async function syncPublicPanel(client, staffAppsEnabled) {
+function rowCustomIds(rows) {
+	const ids = [];
+	for (const row of rows || []) {
+		const json = typeof row.toJSON === 'function' ? row.toJSON() : row;
+		for (const comp of json.components || []) {
+			if (comp.custom_id) ids.push(comp.custom_id);
+		}
+	}
+	return ids;
+}
+
+function buttonCustomId(comp) {
+	if (!comp) return '';
+	if (comp.data && comp.data.custom_id) return comp.data.custom_id;
+	if (comp.customId) return comp.customId;
+	if (typeof comp.toJSON === 'function') return comp.toJSON().custom_id || '';
+	return '';
+}
+
+function withoutButtonIds(rows, dropIds) {
+	if (!dropIds || dropIds.size === 0) return rows || [];
+	const kept = [];
+	for (const row of rows || []) {
+		const comps = (row.components || []).filter(comp => !dropIds.has(buttonCustomId(comp)));
+		if (comps.length === 0) continue;
+		const rebuilt = new ActionRowBuilder();
+		rebuilt.addComponents(comps);
+		kept.push(rebuilt);
+	}
+	return kept;
+}
+
+async function syncPublicPanel(client, staffAppsEnabled, searchAll) {
 	const built = buildPublicPanel(client, staffAppsEnabled);
 	const channelId = client.config && client.config.channel_ids && client.config.channel_ids.post_embed_channel_id;
 	const guildId = client.config && client.config.channel_ids && client.config.channel_ids.public_guild_id;
 	const stored = readStoredIds();
-	const { found, channel, readError } = await findPanelMessages(client, guildId, channelId, built.buttonIds, stored.messageId);
+	const dropIds = staffAppsEnabled === false ? staffAppButtonIds() : new Set();
+	const { found, channel, readError } = await findPanelMessages(client, guildId, channelId, built.buttonIds, stored.messageId, searchAll === true);
 	const keepId = found.has(stored.messageId) ? stored.messageId : (stored.messageId || '');
 
 	if (!channel && found.size === 0) {
@@ -330,7 +390,7 @@ async function syncPublicPanel(client, staffAppsEnabled) {
 
 	if (!built.payload || !built.payload.embeds || built.payload.embeds.length === 0) {
 		if (staffAppsEnabled === false && found.size > 0) {
-			return editPanelMessages(found, null, stored, keepId, built.errors, readError);
+			return editPanelMessages(found, null, stored, keepId, built.errors, readError, dropIds);
 		}
 		return {
 			updated: 0,
@@ -350,15 +410,18 @@ async function syncPublicPanel(client, staffAppsEnabled) {
 		return { updated: 1, created: true, messageId: sent.id, error: null, errors: built.errors };
 	}
 
-	return editPanelMessages(found, built.payload, stored, keepId, built.errors, readError);
+	return editPanelMessages(found, built.payload, stored, keepId, built.errors, readError, dropIds);
 }
 
-async function editPanelMessages(found, payload, stored, keepId, errors, readError) {
+async function editPanelMessages(found, payload, stored, keepId, errors, readError, dropIds) {
 	const editPayload = payload
-		? { embeds: payload.embeds, components: payload.components }
+		? { embeds: payload.embeds, components: withoutButtonIds(payload.components, dropIds) }
 		: { components: [] };
 	let updated = 0;
 	let editError = null;
+	const messageIds = [];
+	const channelIds = [];
+	let buttons = rowCustomIds(editPayload.components);
 	for (const message of found.values()) {
 		try {
 			let outgoing = editPayload;
@@ -379,8 +442,19 @@ async function editPanelMessages(found, payload, stored, keepId, errors, readErr
 					embeds: message.embeds.map(embed => EmbedBuilder.from(embed))
 				};
 			}
+			if (dropIds && dropIds.size > 0 && outgoing.components) {
+				outgoing = { ...outgoing, components: withoutButtonIds(outgoing.components, dropIds) };
+			}
+			buttons = rowCustomIds(outgoing.components);
 			await message.edit(outgoing);
 			updated++;
+			messageIds.push(String(message.id));
+			channelIds.push(String(message.channelId || ''));
+			logger.event('PanelEdit', {
+				messageId: String(message.id),
+				channelId: String(message.channelId || ''),
+				buttons
+			});
 		} catch (err) {
 			editError = err.message || 'Could not edit the panel message.';
 		}
@@ -392,6 +466,9 @@ async function editPanelMessages(found, payload, stored, keepId, errors, readErr
 		updated,
 		created: false,
 		messageId,
+		messageIds,
+		channelIds,
+		buttons,
 		error: updated === 0 ? (editError || readError) : null,
 		errors
 	};
@@ -405,6 +482,7 @@ module.exports = {
 	readStaffAppsEnabled,
 	setStaffAppsEnabled,
 	isStaffApplication,
+	isStaffAppOption,
 	isPublicPanelMessage,
 	blockPanelDelete,
 	notePanelDeleted,

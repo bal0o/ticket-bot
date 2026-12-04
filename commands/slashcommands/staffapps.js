@@ -50,12 +50,19 @@ module.exports = {
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 		let result;
 		try {
-			result = await syncPublicPanel(client, enable);
+			result = await syncPublicPanel(client, enable, true);
 		} catch (err) {
 			result = { updated: 0, error: err.message || 'Could not update the panel.' };
 		}
 		const state = enable ? 'ENABLED' : 'DISABLED';
-		logger.event('StaffApps', { enabled: enable, updated: result.updated, error: result.error || null });
+		logger.event('StaffApps', {
+			enabled: enable,
+			updated: result.updated,
+			error: result.error || null,
+			messageIds: result.messageIds || [],
+			channelIds: result.channelIds || [],
+			buttons: result.buttons || []
+		});
 		if (!result.updated) {
 			const detail = enable ? 'The panel button was not added.' : 'The Staff Application button was not removed.';
 			return interaction.editReply({
