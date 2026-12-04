@@ -10,7 +10,7 @@ const fs = require("fs");
 const applications = require('./applications');
 const perms = require('./permissions');
 const linking = require('./linking');
-const { readStoredIds } = require('./publicPanel');
+const { readStoredIds, blockPanelDelete } = require('./publicPanel');
 let messageid = loadJson('config/messageid.json', { messageId: "", internalMessageId: "" });
 if (typeof messageid !== 'object' || messageid === null) messageid = { messageId: "", internalMessageId: "" };
 if (messageid.messageId === undefined) messageid.messageId = "";
@@ -1368,7 +1368,7 @@ try {
             .filter(Boolean)
             .map(id => String(id));
         const keepPanel = (triggerId && protectedIds.has(triggerId)) || (channelId && panelChannels.includes(channelId));
-        if (triggerId && !keepPanel) {
+        if (triggerId && !keepPanel && !blockPanelDelete(client, interaction.message, 'openTicket')) {
             await interaction.message.delete().catch(e => { func.handle_errors(e, client, `functions.js`, null) });
         }
     } catch (_) {}

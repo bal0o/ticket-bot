@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, MessageFlags } = require('discord.js');
 const { createDB } = require('../../utils/mysql');
-const { STAFF_APPS_FLAG, readStaffAppsEnabled, syncPublicPanel } = require('../../utils/publicPanel');
+const logger = require('../../utils/logger');
+const { STAFF_APPS_FLAG, readStaffAppsEnabled, setStaffAppsEnabled, syncPublicPanel } = require('../../utils/publicPanel');
 
 const db = createDB();
 
@@ -35,25 +36,36 @@ module.exports = {
 
 		const enable = sub === 'enable';
 		try {
-			await db.set(STAFF_APPS_FLAG, enable);
+			setStaffAppsEnabled(client, enable);
 		} catch (_) {
 			return interaction.reply({
 				content: 'Could not save the staff applications setting.',
 				flags: MessageFlags.Ephemeral
 			});
 		}
+		try {
+			await db.set(STAFF_APPS_FLAG, enable);
+		} catch (_) {}
 
 		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-		const result = await syncPublicPanel(client, enable);
+		let result;
+		try {
+			result = await syncPublicPanel(client, enable);
+		} catch (err) {
+			result = { updated: 0, error: err.message || 'Could not update the panel.' };
+		}
 		const state = enable ? 'ENABLED' : 'DISABLED';
+		logger.event('StaffApps', { enabled: enable, updated: result.updated, error: result.error || null });
 		if (!result.updated) {
+			const detail = enable ? 'The panel button was not added.' : 'The Staff Application button was not removed.';
 			return interaction.editReply({
-				content: `Staff applications are **${state}**, but the panel was not updated. ${result.error || ''}`.trim()
+				content: `Staff applications are **${state}** in config, but the panel was not updated. ${detail} ${result.error || ''}`.trim()
 			});
 		}
 
+		const changed = enable ? 'The Staff Application button was added.' : 'The Staff Application button was removed.';
 		return interaction.editReply({
-			content: `Staff applications are **${state}**. The panel button was updated.`
+			content: `Staff applications are **${state}**. ${changed}`
 		});
 	}
 };

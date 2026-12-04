@@ -111,6 +111,7 @@ function createClients(config) {
 	const publicBot = new Client({
 		intents: [
 			GatewayIntentBits.Guilds,
+			GatewayIntentBits.GuildMessages,
 			GatewayIntentBits.DirectMessages
 		],
 		partials: [

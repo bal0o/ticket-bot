@@ -3,9 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const { loadJson } = require('./jsonConfig');
 const bots = require('./clients');
+const logger = require('./logger');
 
 const STAFF_APPS_FLAG = 'FeatureFlags.StaffApplications.Enabled';
 const MESSAGE_ID_PATH = path.join(__dirname, '..', 'config', 'messageid.json');
+const CONFIG_PATH = path.join(__dirname, '..', 'config', 'config.json');
 
 function normalizeStaffAppsFlag(flag, fallback) {
 	if (flag === null || flag === undefined) return !!fallback;
@@ -38,7 +40,32 @@ function writeStoredIds(messageId, internalMessageId) {
 	return payload;
 }
 
+function configStaffAppsFlag() {
+	const config = loadJson('config/config.json', {});
+	if (!config.bot_settings || config.bot_settings.staff_applications_enabled === undefined) return null;
+	return normalizeStaffAppsFlag(config.bot_settings.staff_applications_enabled, true);
+}
+
+function setStaffAppsEnabled(client, enabled) {
+	const value = !!enabled;
+	const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+	if (!config.bot_settings || typeof config.bot_settings !== 'object') config.bot_settings = {};
+	config.bot_settings.staff_applications_enabled = value;
+	fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, '\t') + '\n');
+
+	const holders = [client, bots.publicClient(client), bots.staffClient(client)];
+	for (const holder of holders) {
+		if (!holder || !holder.config) continue;
+		if (!holder.config.bot_settings || typeof holder.config.bot_settings !== 'object') holder.config.bot_settings = {};
+		holder.config.bot_settings.staff_applications_enabled = value;
+	}
+	return value;
+}
+
 async function readStaffAppsEnabled(db) {
+	const fromConfig = configStaffAppsFlag();
+	if (fromConfig !== null) return fromConfig;
+
 	try {
 		if (db && typeof db.get === 'function') {
 			const flag = await db.get(STAFF_APPS_FLAG);
@@ -46,13 +73,13 @@ async function readStaffAppsEnabled(db) {
 		}
 	} catch (_) {}
 
-	const config = loadJson('config/config.json', {});
-	if (config.bot_settings && config.bot_settings.staff_applications_enabled !== undefined) {
-		return normalizeStaffAppsFlag(config.bot_settings.staff_applications_enabled, true);
-	}
-
 	const handlerRaw = loadJson('content/handler/handler.json', {});
 	return normalizeStaffAppsFlag(handlerRaw.staff_applications_enabled, true);
+}
+
+function isStaffApplication(questionFile) {
+	if (!questionFile || questionFile.staff_application === undefined) return false;
+	return normalizeStaffAppsFlag(questionFile.staff_application, false);
 }
 
 function customIdOf(opt) {
@@ -97,7 +124,7 @@ function buildPublicPanel(client, staffAppsEnabled) {
 	let usedCustoms = '';
 
 	for (const { key, opt, questionFile } of publicPanelOptions()) {
-		if (questionFile.staff_application === true && staffAppsEnabled === false) continue;
+		if (isStaffApplication(questionFile) && staffAppsEnabled === false) continue;
 
 		const buttons = questionFile.active_ticket_button_content;
 		if (buttons &&
@@ -162,6 +189,65 @@ function buildPublicPanel(client, staffAppsEnabled) {
 	};
 }
 
+function isPublicPanelMessage(client, message) {
+	if (!message || !message.id) return false;
+	const stored = readStoredIds();
+	if (stored.messageId && String(message.id) === String(stored.messageId)) return true;
+	const panelChannel = client && client.config && client.config.channel_ids && client.config.channel_ids.post_embed_channel_id;
+	const channelId = message.channelId || (message.channel && message.channel.id);
+	if (!panelChannel || String(channelId) !== String(panelChannel)) return false;
+	if (messageHasPanelButton(message, publicPanelButtonIds())) return true;
+	const authorId = message.author && message.author.id;
+	return !!(message.embeds && message.embeds.length && authorId && bots.isOurBotId(client, authorId));
+}
+
+function blockPanelDelete(client, message, reason) {
+	if (!isPublicPanelMessage(client, message)) return false;
+	logger.event('PanelRemoveBlocked', {
+		reason,
+		messageId: String(message.id),
+		channelId: String(message.channelId || (message.channel && message.channel.id) || '')
+	});
+	return true;
+}
+
+const panelLogAt = new Map();
+
+function panelLogSeen(name, messageId) {
+	const key = name + ':' + String(messageId);
+	const now = Date.now();
+	const prev = panelLogAt.get(key);
+	if (prev && now - prev < 10000) return true;
+	panelLogAt.set(key, now);
+	return false;
+}
+
+function notePanelDeleted(client, message) {
+	if (!isPublicPanelMessage(client, message)) return;
+	if (panelLogSeen('removed', message.id)) return;
+	logger.event('PanelRemoved', {
+		reason: 'messageDelete',
+		messageId: String(message.id),
+		channelId: String(message.channelId || (message.channel && message.channel.id) || ''),
+		embeds: message.embeds ? message.embeds.length : null
+	});
+}
+
+function notePanelEmbedCleared(client, oldMessage, newMessage) {
+	const message = newMessage || oldMessage;
+	if (!isPublicPanelMessage(client, message)) return;
+	const before = oldMessage && oldMessage.embeds ? oldMessage.embeds.length : 0;
+	const after = newMessage && newMessage.embeds ? newMessage.embeds.length : 0;
+	if (before > 0 && after === 0) {
+		if (panelLogSeen('embed', message.id)) return;
+		logger.event('PanelEmbedRemoved', {
+			reason: 'messageUpdate',
+			messageId: String(message.id),
+			channelId: String(message.channelId || '')
+		});
+	}
+}
+
 function messageHasPanelButton(message, buttonIds) {
 	const rows = message.components || [];
 	for (const row of rows) {
@@ -173,42 +259,79 @@ function messageHasPanelButton(message, buttonIds) {
 	return false;
 }
 
-function postedByPublicBot(message, pub) {
-	if (!message) return false;
-	if (!pub || !pub.user || !message.author) return true;
-	return message.author.id === pub.user.id;
+function rememberPanelMessage(found, message, bot) {
+	if (!message || !message.author || !bot.user || message.author.id !== bot.user.id) return;
+	found.set(message.id, message);
+}
+
+async function collectPanelMessages(bot, channel, found, buttonIds, storedId) {
+	if (!bot || !channel || !channel.messages) return null;
+	try {
+		if (storedId) {
+			const storedMessage = await channel.messages.fetch(storedId).catch(() => null);
+			rememberPanelMessage(found, storedMessage, bot);
+		}
+		const recent = await channel.messages.fetch({ limit: 100 });
+		for (const message of recent.values()) {
+			if (messageHasPanelButton(message, buttonIds)) rememberPanelMessage(found, message, bot);
+		}
+		return null;
+	} catch (err) {
+		return err.message || 'Could not read the panel channel.';
+	}
+}
+
+function panelBots(client) {
+	const list = [];
+	const pub = bots.publicClient(client);
+	const staff = bots.staffClient(client);
+	if (pub) list.push(pub);
+	if (staff && staff !== pub) list.push(staff);
+	return list;
+}
+
+async function findPanelMessages(client, guildId, channelId, buttonIds, storedId) {
+	const found = new Map();
+	let channel = null;
+	let readError = null;
+	for (const bot of panelBots(client)) {
+		const candidate = await bots.fetchGuildChannel(bot, guildId, channelId);
+		if (candidate && !channel) channel = candidate;
+		const err = await collectPanelMessages(bot, candidate, found, buttonIds, storedId);
+		if (err) readError = err;
+	}
+	if (found.size > 0) return { found, channel, readError };
+
+	for (const bot of panelBots(client)) {
+		let guild = bot.guilds && bot.guilds.cache.get(String(guildId));
+		if (!guild && bot.guilds) guild = await bot.guilds.fetch(String(guildId)).catch(() => null);
+		if (!guild) continue;
+		const channels = guild.channels.cache;
+		for (const candidate of channels.values()) {
+			if (!candidate || candidate.isThread?.() || !candidate.isTextBased?.() || !candidate.messages) continue;
+			if (channel && candidate.id === channel.id) continue;
+			await collectPanelMessages(bot, candidate, found, buttonIds, storedId);
+		}
+	}
+	return { found, channel, readError };
 }
 
 async function syncPublicPanel(client, staffAppsEnabled) {
 	const built = buildPublicPanel(client, staffAppsEnabled);
-	const pub = bots.publicClient(client);
 	const channelId = client.config && client.config.channel_ids && client.config.channel_ids.post_embed_channel_id;
 	const guildId = client.config && client.config.channel_ids && client.config.channel_ids.public_guild_id;
 	const stored = readStoredIds();
-	const channel = await bots.fetchGuildChannel(pub, guildId, channelId);
-	if (!channel) {
-		return { updated: 0, created: false, messageId: stored.messageId, error: 'Public bot cannot see post_embed_channel_id in the public guild.', errors: built.errors };
-	}
-
-	const found = new Map();
-	if (stored.messageId) {
-		const storedMessage = await channel.messages.fetch(stored.messageId).catch(() => null);
-		if (postedByPublicBot(storedMessage, pub)) found.set(storedMessage.id, storedMessage);
-	}
-
-	let readError = null;
-	try {
-		const recent = await channel.messages.fetch({ limit: 100 });
-		for (const message of recent.values()) {
-			if (!postedByPublicBot(message, pub)) continue;
-			if (messageHasPanelButton(message, built.buttonIds)) found.set(message.id, message);
-		}
-	} catch (err) {
-		readError = err.message || 'Could not read the panel channel.';
-	}
-
+	const { found, channel, readError } = await findPanelMessages(client, guildId, channelId, built.buttonIds, stored.messageId);
 	const keepId = found.has(stored.messageId) ? stored.messageId : (stored.messageId || '');
+
+	if (!channel && found.size === 0) {
+		return { updated: 0, created: false, messageId: keepId, error: 'Public bot cannot see post_embed_channel_id in the public guild.', errors: built.errors };
+	}
+
 	if (!built.payload || !built.payload.embeds || built.payload.embeds.length === 0) {
+		if (staffAppsEnabled === false && found.size > 0) {
+			return editPanelMessages(found, null, stored, keepId, built.errors, readError);
+		}
 		return {
 			updated: 0,
 			created: false,
@@ -227,15 +350,36 @@ async function syncPublicPanel(client, staffAppsEnabled) {
 		return { updated: 1, created: true, messageId: sent.id, error: null, errors: built.errors };
 	}
 
-	const editPayload = {
-		embeds: built.payload.embeds,
-		components: built.payload.components
-	};
+	return editPanelMessages(found, built.payload, stored, keepId, built.errors, readError);
+}
+
+async function editPanelMessages(found, payload, stored, keepId, errors, readError) {
+	const editPayload = payload
+		? { embeds: payload.embeds, components: payload.components }
+		: { components: [] };
 	let updated = 0;
 	let editError = null;
 	for (const message of found.values()) {
 		try {
-			await message.edit(editPayload);
+			let outgoing = editPayload;
+			if (!payload && message.embeds && message.embeds.length) {
+				outgoing = {
+					embeds: message.embeds.map(embed => EmbedBuilder.from(embed)),
+					components: []
+				};
+			}
+			if (message.embeds && message.embeds.length && (!outgoing.embeds || outgoing.embeds.length === 0)) {
+				logger.event('PanelEmbedClearBlocked', {
+					reason: 'editPanelMessages',
+					messageId: String(message.id),
+					channelId: String(message.channelId || '')
+				});
+				outgoing = {
+					...outgoing,
+					embeds: message.embeds.map(embed => EmbedBuilder.from(embed))
+				};
+			}
+			await message.edit(outgoing);
 			updated++;
 		} catch (err) {
 			editError = err.message || 'Could not edit the panel message.';
@@ -249,7 +393,7 @@ async function syncPublicPanel(client, staffAppsEnabled) {
 		created: false,
 		messageId,
 		error: updated === 0 ? (editError || readError) : null,
-		errors: built.errors
+		errors
 	};
 }
 
@@ -259,6 +403,12 @@ module.exports = {
 	readStoredIds,
 	writeStoredIds,
 	readStaffAppsEnabled,
+	setStaffAppsEnabled,
+	isStaffApplication,
+	isPublicPanelMessage,
+	blockPanelDelete,
+	notePanelDeleted,
+	notePanelEmbedCleared,
 	buildPublicPanel,
 	syncPublicPanel
 };

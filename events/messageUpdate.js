@@ -2,9 +2,11 @@ const { createDB } = require('../utils/mysql');
 const db = createDB();
 const func = require("../utils/functions.js");
 const bots = require("../utils/clients");
+const { notePanelEmbedCleared } = require('../utils/publicPanel');
 
 module.exports = async function (client, oldMessage, newMessage) {
     try {
+        notePanelEmbedCleared(client, oldMessage, newMessage);
         if (!newMessage || !newMessage.channel || newMessage.author?.bot) return;
 
         const isDM = newMessage.channel.type === require('discord.js').ChannelType.DM;

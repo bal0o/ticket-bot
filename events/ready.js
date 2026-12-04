@@ -13,7 +13,7 @@ try {
 const func = require("../utils/functions.js");
 const bots = require("../utils/clients");
 const { createDB } = require('../utils/mysql');
-const { readStaffAppsEnabled, syncPublicPanel, writeStoredIds } = require('../utils/publicPanel');
+const { readStaffAppsEnabled, syncPublicPanel, writeStoredIds, blockPanelDelete } = require('../utils/publicPanel');
 
 module.exports = async function (client, message) {
     if (client.botRole === 'staff') {
@@ -58,7 +58,8 @@ module.exports = async function (client, message) {
                 .then(fetched => {
                     const notPinned = fetched.filter(fetchedMsg => !fetchedMsg.pinned);
                     const notBot = notPinned.filter(fetchedMsg => !bots.isOurBotId(client, fetchedMsg.author.id));
-                    TicketTypeChannel.bulkDelete(notBot, true).catch(error => {
+                    const notPanel = notBot.filter(fetchedMsg => !blockPanelDelete(client, fetchedMsg, 'ready.bulkDelete'));
+                    TicketTypeChannel.bulkDelete(notPanel, true).catch(error => {
                         // If the message is deleted, the Discord API will return an unknown message error
                         if (error instanceof DiscordAPIError && error.code === 10008) return;
                         // handle error
