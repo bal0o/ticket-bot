@@ -975,7 +975,8 @@ async function processTicketMessage(message, channel, client) {
                 const webhooksRetry = await webhookChannel.fetchWebhooks();
                 let webhookRetry = webhooksRetry.find(wh => wh.name === "Ticket Webhook");
                 if (!webhookRetry) {
-                    webhookRetry = await webhookChannel.createWebhook("Ticket Webhook", {
+                    webhookRetry = await webhookChannel.createWebhook({
+                        name: "Ticket Webhook",
                         avatar: message.author.displayAvatarURL()
                     });
                 }
@@ -1021,7 +1022,8 @@ async function processTicketMessage(message, channel, client) {
                     const webhooksRetry = await webhookChannel.fetchWebhooks();
                     let webhookRetry = webhooksRetry.find(wh => wh.name === "Ticket Webhook");
                     if (!webhookRetry) {
-                        webhookRetry = await webhookChannel.createWebhook("Ticket Webhook", {
+                        webhookRetry = await webhookChannel.createWebhook({
+                            name: "Ticket Webhook",
                             avatar: message.author.displayAvatarURL()
                         });
                     }
@@ -1068,7 +1070,8 @@ async function processTicketMessage(message, channel, client) {
                         const webhooksRetry = await webhookChannel.fetchWebhooks();
                         let webhookRetry = webhooksRetry.find(wh => wh.name === "Ticket Webhook");
                         if (!webhookRetry) {
-                            webhookRetry = await webhookChannel.createWebhook("Ticket Webhook", {
+                            webhookRetry = await webhookChannel.createWebhook({
+                                name: "Ticket Webhook",
                                 avatar: message.author.displayAvatarURL()
                             });
                         }

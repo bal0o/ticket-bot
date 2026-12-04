@@ -10,6 +10,7 @@ const fs = require("fs");
 const applications = require('./applications');
 const perms = require('./permissions');
 const linking = require('./linking');
+const { readStoredIds } = require('./publicPanel');
 let messageid = loadJson('config/messageid.json', { messageId: "", internalMessageId: "" });
 if (typeof messageid !== 'object' || messageid === null) messageid = { messageId: "", internalMessageId: "" };
 if (messageid.messageId === undefined) messageid.messageId = "";
@@ -1352,12 +1353,22 @@ try {
 
 
     try {
-        const protectedIds = [];
-        if (messageid && messageid.messageId) protectedIds.push(String(messageid.messageId));
-        if (messageid && messageid.internalMessageId) protectedIds.push(String(messageid.internalMessageId));
+        const stored = readStoredIds();
+        messageid.messageId = stored.messageId || messageid.messageId;
+        messageid.internalMessageId = stored.internalMessageId || messageid.internalMessageId;
+        const protectedIds = new Set(
+            [messageid.messageId, messageid.internalMessageId, stored.messageId, stored.internalMessageId]
+                .filter(Boolean)
+                .map(id => String(id))
+        );
         const triggerId = String(interaction?.message?.id || "");
-        // Never delete the public or internal embed messages
-        if (triggerId && !protectedIds.includes(triggerId)) {
+        const channelId = String(interaction?.message?.channelId || interaction?.channelId || "");
+        const channelIds = (client.config && client.config.channel_ids) || {};
+        const panelChannels = [channelIds.post_embed_channel_id, channelIds.internal_post_embed_channel_id]
+            .filter(Boolean)
+            .map(id => String(id));
+        const keepPanel = (triggerId && protectedIds.has(triggerId)) || (channelId && panelChannels.includes(channelId));
+        if (triggerId && !keepPanel) {
             await interaction.message.delete().catch(e => { func.handle_errors(e, client, `functions.js`, null) });
         }
     } catch (_) {}

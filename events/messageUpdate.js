@@ -32,7 +32,8 @@ module.exports = async function (client, oldMessage, newMessage) {
             const webhooks = await staffChannel.fetchWebhooks();
             let webhook = webhooks.find(wh => wh.name === "Ticket Webhook");
             if (!webhook) {
-                webhook = await staffChannel.createWebhook("Ticket Webhook", {
+                webhook = await staffChannel.createWebhook({
+                    name: "Ticket Webhook",
                     avatar: newMessage.author.displayAvatarURL()
                 });
             }
