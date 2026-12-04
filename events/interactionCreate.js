@@ -26,6 +26,7 @@ const perms = require('../utils/permissions');
 const bots = require('../utils/clients');
 const linking = require('../utils/linking');
 const feedback = require('../utils/feedback');
+const { readStaffAppsEnabled } = require('../utils/publicPanel');
 
 // Initialize commands collection if it doesn't exist
 if (!Collection.prototype.commands) {
@@ -1271,7 +1272,16 @@ module.exports = async function (client, interaction) {
             const questionFilesystem = require(`../content/questions/${validOption.question_file}`);
             if (!questionFilesystem) return func.handle_errors(null, client, `interactionCreate.js`, `Missing question file for ${ticketType}. Have you changed the name or directory recently?`)
 
-
+            if (questionFilesystem.staff_application === true) {
+                const staffAppsEnabled = await readStaffAppsEnabled(db);
+                if (!staffAppsEnabled) {
+                    const content = 'Staff applications are closed.';
+                    if (interaction.deferred || interaction.replied) {
+                        return interaction.editReply({ content }).catch(err => func.handle_errors(err, client, `interactionCreate.js`, null));
+                    }
+                    return interaction.reply({ content, flags: MessageFlags.Ephemeral }).catch(err => func.handle_errors(err, client, `interactionCreate.js`, null));
+                }
+            }
 
 			if (questionFilesystem.needVerified === true) {
 
