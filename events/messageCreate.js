@@ -715,7 +715,10 @@ async function logStaffDMForTranscript(ticketChannel, staffUser, rawContent) {
 
             } else if (message.content.startsWith(`${prefix}close`)) {
                 const reason = message.content.slice(`${prefix}close`.length).trim() || 'No Reason Provided.';
-                await func.closeTicket(client, message.channel, staffMember || message.author, reason);
+                const closed = await func.closeTicket(client, message.channel, staffMember || message.author, reason);
+                if (closed === 'queued') {
+                    await message.reply('This ticket is already closing. It will be closed when Discord is available.').catch(() => {});
+                }
             
             } else if (message.content.startsWith(prefix)) {
                 const args = message.content.slice(prefix.length).trim().split(/ +/);
@@ -1154,6 +1157,10 @@ async function handleSelfCloseRequest(message, activeTickets, client) {
         if (!reason) return;
 
         const closed = await func.closeTicket(bots.staffClient(client), ticket.channel, message.author, reason, func.CLOSE_TYPES.self);
+        if (closed === 'queued') {
+            await message.channel.send('That ticket is already closing. It will be closed when Discord is available.').catch(() => {});
+            return;
+        }
         if (!closed) {
             await message.channel.send("Could not close your ticket. Please try again or message the team.").catch(() => {});
             return;

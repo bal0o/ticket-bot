@@ -205,24 +205,32 @@ module.exports = async function (client, interaction) {
                 }
                 
                 const reason = interaction.fields.getTextInputValue('closeReason') || 'No Reason Provided.';
-                let closed = false;
+                const waiting = 'Closing this ticket. It will be closed when Discord is available.';
+                let result = 'timeout';
                 try {
-                    const result = await Promise.race([
+                    if (interaction.deferred || interaction.replied) {
+                        await interaction.editReply({ content: waiting });
+                    }
+                    result = await Promise.race([
                         (async () => {
                             const ok = await func.closeTicket(client, channel, interaction.member, reason);
+                            if (ok === 'queued') return 'queued';
                             return ok ? 'done' : 'failed';
                         })(),
-                        new Promise(resolve => setTimeout(() => resolve('timeout'), 10000))
+                        new Promise(resolve => setTimeout(() => resolve('timeout'), 120000))
                     ]);
-                    closed = result === 'done';
                 } catch (e) {
                     func.handle_errors(e, client, 'interactionCreate.js', 'Error running closeTicket');
+                    result = 'failed';
                 }
+                if (result === 'timeout') return;
                 try {
                     const payload = {
-                        content: closed
+                        content: result === 'done'
                             ? 'Your ticket has been closed.'
-                            : 'Could not finish closing this ticket. Check bot logs or try /close.',
+                            : result === 'queued'
+                                ? 'This ticket is already closing. It will be closed when Discord is available.'
+                                : 'Could not finish closing this ticket. Check bot logs or try /close.',
                     };
                     if (interaction.deferred || interaction.replied) {
                         await interaction.editReply(payload);
@@ -1338,67 +1346,28 @@ module.exports = async function (client, interaction) {
 			const isStaffUser = interaction.member.roles.cache.some(r => adminRoleIds.has(r.id) || staffRoleIds.has(r.id) || (defaultAdminRoleId && r.id === defaultAdminRoleId));
 
 			if (!isStaffUser) {
-				logger.event('TicketOpen', { step: 'count-open-tickets', userId: interaction.user?.id });
-				const staffGuild = await bots.staffClient(client).guilds.fetch(client.config.channel_ids.staff_guild_id);
-				const allChannels = await staffGuild.channels.fetch();
-				logger.event('TicketOpen', { step: 'channels-fetched', channels: allChannels.size });
-				
-				// Filter to only text channels with topic matching user ID
-				let candidateChannels = allChannels.filter(x =>
-					x &&
-					x.type === ChannelType.GuildText &&
-					x.topic === interaction.member.user.id
-				);
-				
-				// Cross-reference with database to only count channels for open tickets
-				// Channel names are in format: [server-]tickettype-#### or tickettype-####
 				let openTicketCount = 0;
-				if (candidateChannels.size > 0 && typeof db.query === 'function') {
-					try {
-						// Get all open tickets for this user from database, including ticket_type
-						const [openTicketsRows] = await db.query(
-							`SELECT ticket_id, ticket_type FROM tickets 
-							WHERE user_id = ? 
-							AND (close_time IS NULL AND close_type IS NULL AND transcript_url IS NULL)`,
-							[String(interaction.member.user.id)]
-						);
-						
-						// Filter out internal tickets and applications
-						const publicOpenTickets = openTicketsRows.filter(row => {
-							const ticketType = row.ticket_type;
-							if (!ticketType) return true; // Include if we can't determine type
-							return !func.shouldExcludeFromTicketCount(ticketType);
-						});
-						
-						const openTicketIds = new Set(publicOpenTickets.map(row => String(row.ticket_id)));
-						
-						// Only count channels that correspond to open public (non-internal) tickets
-						for (const channel of candidateChannels.values()) {
-							// Extract ticket ID from channel name (last part after last '-')
-							const nameParts = channel.name.split('-');
-							if (nameParts.length > 0) {
-								const ticketId = nameParts[nameParts.length - 1];
-								// Check if this ticket ID exists in the open tickets set
-								if (openTicketIds.size === 0) {
-									// No open tickets in DB; stop counting further
-									openTicketCount = 0;
-									break;
-								}
-								if (openTicketIds.has(ticketId)) {
-									openTicketCount++;
-								}
-							}
-						}
-					} catch (dbError) {
-						// If database check fails, fall back to channel count (original behavior)
-						func.handle_errors(dbError, client, 'interactionCreate.js', 'Error checking open tickets in database, falling back to channel count');
-						openTicketCount = candidateChannels.size;
+				try {
+					const [openTicketsRows] = await db.query(
+						`SELECT ticket_type FROM tickets
+						WHERE user_id = ?
+						AND close_time IS NULL AND close_type IS NULL AND transcript_url IS NULL`,
+						[String(interaction.member.user.id)]
+					);
+					openTicketCount = openTicketsRows.filter(row => !func.shouldExcludeFromTicketCount(row.ticket_type)).length;
+				} catch (dbError) {
+					func.handle_errors(dbError, client, 'interactionCreate.js', 'Error checking open tickets in database, falling back to channel cache');
+					const staffGuild = bots.staffClient(client).guilds.cache.get(client.config.channel_ids.staff_guild_id);
+					if (staffGuild) {
+						openTicketCount = staffGuild.channels.cache.filter(x =>
+							x &&
+							x.type === ChannelType.GuildText &&
+							x.topic === interaction.member.user.id
+						).size;
 					}
-				} else {
-					// Fallback to channel count if no database or no candidate channels
-					openTicketCount = candidateChannels.size;
 				}
-				
+				logger.event('TicketOpen', { step: 'count-open-tickets', userId: interaction.user?.id, count: openTicketCount });
+
 				if (openTicketCount >= client.config.bot_settings.max_tickets_per_user) {
 					let errormsg = await interaction.editReply({content: lang.user_errors["ticket-already-open"] != "" ? lang.user_errors["ticket-already-open"].replace(`{{USER}}`, `<@${interaction.member.user.id}>`) : `<@${interaction.member.user.id}>, you have reached your maximum limit of ${client.config.bot_settings.max_tickets_per_user} tickets. Please close some of your existing tickets before creating new ones.`}).catch(e => func.handle_errors(e, client, `interactionCreate.js`, null));
 					return;
