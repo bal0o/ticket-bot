@@ -1393,8 +1393,15 @@ try {
     try { return { ticketChannelId: ticketChannel?.id || null, staffThreadId: thread?.id || null }; } catch (_) { return; }
 }
 
-// Add function to update bot status
+let ticketStatusRunning = false;
+let ticketStatusQueued = false;
+
 module.exports.updateTicketStatus = async function(client) {
+    if (ticketStatusRunning) {
+        ticketStatusQueued = true;
+        return;
+    }
+    ticketStatusRunning = true;
     try {
         const staffBot = bots.staffClient(client);
         const publicBot = bots.publicClient(client);
@@ -1404,15 +1411,6 @@ module.exports.updateTicketStatus = async function(client) {
             return;
         }
 
-        // Fetch channels to ensure cache is up to date
-        try {
-            await staffGuild.channels.fetch();
-        } catch (fetchError) {
-            console.warn('[updateTicketStatus] Could not fetch channels:', fetchError.message);
-            // Continue with cached channels as fallback
-        }
-
-        // Get all channels in the staff guild
         const channels = staffGuild.channels.cache;
         
         // First, get all open non-internal tickets from the database
@@ -1528,11 +1526,19 @@ module.exports.updateTicketStatus = async function(client) {
         }
     } catch (error) {
         func.handle_errors(error, client, 'functions.js', null);
+    } finally {
+        ticketStatusRunning = false;
+        if (ticketStatusQueued) {
+            ticketStatusQueued = false;
+            await module.exports.updateTicketStatus(client);
+        }
     }
 }
 
 const CLOSE_TYPES = Object.freeze({ staff: 'closed', self: 'self-closed' });
 module.exports.CLOSE_TYPES = CLOSE_TYPES;
+
+const closingChannels = new Set();
 
 /**
  * Shared ticket closure logic for both button/modal and !close command
@@ -1542,11 +1548,15 @@ module.exports.CLOSE_TYPES = CLOSE_TYPES;
  * @param {string} reason
  */
 module.exports.closeTicket = async (client, channel, closer, reason, closeType = CLOSE_TYPES.staff) => {
+    let claimedClose = false;
     try {
         const staffBot = bots.staffClient(client);
         if (!channel || !channel.guild || !staffBot.channels.cache.has(channel.id)) {
             return false;
         }
+        if (closingChannels.has(channel.id)) return 'queued';
+        closingChannels.add(channel.id);
+        claimedClose = true;
         const closerUser = closer.user || closer;
         const isSelfClose = closeType === CLOSE_TYPES.self;
 
@@ -1783,6 +1793,8 @@ module.exports.closeTicket = async (client, channel, closer, reason, closeType =
     } catch (err) {
         module.exports.handle_errors(err, client, "functions.js", `Error in closeTicket for channel ${channel.name}(${channel.id})`);
         return false;
+    } finally {
+        if (claimedClose) closingChannels.delete(channel.id);
     }
 };
 
